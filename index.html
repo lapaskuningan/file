@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Drive File Manager - Sharing Cepat</title>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { max-width: 720px; margin: 0 auto; padding: 16px; background: #0f172a; color: #f8fafc; }
+    h2 { text-align: center; color: #38bdf8; margin: 8px 0 18px; }
+    .card { background: #1e293b; padding: 16px; border-radius: 14px; margin-bottom: 16px; border: 1px solid #334155; }
+    input[type="text"], input[type="password"], input[type="file"], select {
+      width: 100%; padding: 10px 12px; background: #0f172a; border: 1px solid #475569;
+      border-radius: 8px; margin-bottom: 10px; color: #f8fafc; font-size: 0.95rem;
+    }
+    button {
+      padding: 10px 14px; background: #0284c7; color: #fff; border: none;
+      border-radius: 8px; font-weight: 600; font-size: 0.95rem; cursor: pointer;
+    }
+    button:disabled { background: #475569; cursor: not-allowed; }
+    .btn-full { width: 100%; }
+    .btn-secondary { background: #334155; }
+    .btn-danger { background: #dc2626; padding: 6px 10px; font-size: 0.8rem; }
+    .btn-dl { background: #10b981; color: #fff; text-decoration: none; padding: 6px 10px; border-radius: 8px; font-size: 0.8rem; font-weight: 600; white-space: nowrap; }
+    .row { display: flex; gap: 8px; align-items: center; }
+    .status { margin-top: 8px; text-align: center; font-size: 0.88rem; color: #cbd5e1; }
+    .hidden { display: none; }
+
+    /* Styling Tree View (Berjenjang) */
+    .tree-folder { margin-top: 8px; border-left: 2px solid #334155; padding-left: 12px; }
+    .folder-header {
+      display: flex; align-items: center; gap: 8px; padding: 8px 10px;
+      background: #0f172a; border-radius: 8px; cursor: pointer; font-weight: 600;
+      user-select: none; border: 1px solid #334155;
+    }
+    .folder-header:hover { border-color: #38bdf8; }
+    .folder-content { margin-top: 6px; }
+    .folder-content.collapsed { display: none; }
+
+    .file-item {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 10px; margin: 6px 0; background: #273549; border-radius: 8px; gap: 10px;
+    }
+    .file-info { overflow: hidden; flex: 1; }
+    .file-name { font-weight: 600; font-size: 0.92rem; word-break: break-all; }
+    .file-meta { font-size: 0.76rem; color: #94a3b8; margin-top: 2px; }
+    .file-actions { display: flex; gap: 6px; align-items: center; }
+  </style>
+</head>
+<body>
+
+  <h2>📁 Sharing File Drive</h2>
+
+  <!-- 1. HALAMAN LOGIN PASSWORD -->
+  <div id="loginCard" class="card">
+    <p style="margin-top:0; font-size:0.9rem; color:#cbd5e1;">Masukkan password untuk mengakses dan mengelola file:</p>
+    <input type="password" id="pwdInput" placeholder="Masukkan Password...">
+    <button class="btn-full" onclick="login()">Masuk</button>
+    <div id="loginStatus" class="status"></div>
+  </div>
+
+  <!-- 2. HALAMAN UTAMA (TERBUKA SETELAH LOGIN) -->
+  <div id="appArea" class="hidden">
+    <!-- Baris Header & Logout -->
+    <div class="row" style="justify-content: space-between; margin-bottom: 12px;">
+      <button class="btn-secondary" onclick="loadTree()">🔄 Refresh</button>
+      <button class="btn-secondary" onclick="logout()">🔒 Keluar</button>
+    </div>
+
+    <!-- Panel Upload File -->
+    <div class="card">
+      <strong style="display:block; margin-bottom:10px;">⬆️ Upload File</strong>
+      <select id="uploadFolderSelect"></select>
+      <input type="file" id="fileInput">
+      <button id="btnUpload" class="btn-full" onclick="uploadFile()">Upload ke Folder Terpilih</button>
+      <div id="uploadStatus" class="status"></div>
+    </div>
+
+    <!-- Panel Buat Folder Baru -->
+    <div class="card">
+      <strong style="display:block; margin-bottom:10px;">📂 Buat Sub-Folder Baru</strong>
+      <div class="row">
+        <input type="text" id="newFolderName" placeholder="Nama folder baru..." style="margin-bottom:0;">
+        <button id="btnCreateFolder" onclick="createFolder()" style="white-space:nowrap;">+ Buat</button>
+      </div>
+      <div id="folderStatus" class="status"></div>
+    </div>
+
+    <!-- Panel Pencarian & Tree View -->
+    <div class="card">
+      <input type="text" id="searchInput" placeholder="🔍 Cari nama file atau folder..." oninput="renderFilteredTree()">
+      <div id="treeContainer">Memuat struktur folder...</div>
+    </div>
+  </div>
+
+  <script>
+    const SCRIPT_URL = 'URL_WEB_APP_ANDA';
+    let currentPassword = sessionStorage.getItem('driveAppPwd') || '';
+    let globalTree = null;
+
+    // Cek sesi login saat halaman dibuka
+    if (currentPassword) {
+      document.getElementById('pwdInput').value = currentPassword;
+      login(true);
+    }
+
+    async function login(isAuto = false) {
+      const pwd = document.getElementById('pwdInput').value;
+      const status = document.getElementById('loginStatus');
+      if (!pwd) {
+        status.textContent = 'Password wajib diisi.';
+        return;
+      }
+
+      status.textContent = 'Memeriksa password...';
+      try {
+        const res = await fetch(`${SCRIPT_URL}?password=${encodeURIComponent(pwd)}`);
+        const data = await res.json();
+
+        if (data.status === 'success') {
+          currentPassword = pwd;
+          sessionStorage.setItem('driveAppPwd', pwd);
+          globalTree = data.tree;
+
+          document.getElementById('loginCard').classList.add('hidden');
+          document.getElementById('appArea').classList.remove('hidden');
+
+          populateFolderSelect(globalTree);
+          renderFilteredTree();
+        } else {
+          sessionStorage.removeItem('driveAppPwd');
+          status.textContent = '❌ ' + (data.message || 'Password salah!');
+        }
+      } catch (err) {
+        status.textContent = '❌ Gagal terhubung ke server.';
+      }
+    }
+
+    function logout() {
+      sessionStorage.removeItem('driveAppPwd');
+      currentPassword = '';
+      globalTree = null;
+      document.getElementById('pwdInput').value = '';
+      document.getElementById('loginCard').classList.remove('hidden');
+      document.getElementById('appArea').classList.add('hidden');
+      document.getElementById('loginStatus').textContent = '';
+    }
+
+    async function loadTree() {
+      const container = document.getElementById('treeContainer');
+      container.innerHTML = 'Memuat ulang data...';
+      try {
+        const res = await fetch(`${SCRIPT_URL}?password=${encodeURIComponent(currentPassword)}`);
+        const data = await res.json();
+        if (data.status === 'success') {
+          globalTree = data.tree;
+          populateFolderSelect(globalTree);
+          renderFilteredTree();
+        }
+      } catch (err) {
+        container.innerHTML = '<div style="color:#f87171;">Gagal memuat ulang data.</div>';
+      }
+    }
+
+    // Mengisi dropdown pilihan folder untuk upload & buat folder baru
+    function populateFolderSelect(node, prefix = '') {
+      const select = document.getElementById('uploadFolderSelect');
+      if (prefix === '') select.innerHTML = '';
+
+      const opt = document.createElement('option');
+      opt.value = node.id;
+      opt.textContent = (prefix ? prefix + ' / ' : '📁 ') + node.name;
+      select.appendChild(opt);
+
+      node.folders.forEach(sub => populateFolderSelect(sub, (prefix ? prefix + ' / ' : '') + node.name));
+    }
+
+    // Render tampilan berjenjang (Tree) + filter pencarian
+    function renderFilteredTree() {
+      const keyword = document.getElementById('searchInput').value.trim().toLowerCase();
+      const container = document.getElementById('treeContainer');
+      if (!globalTree) return;
+
+      const html = buildTreeHtml(globalTree, keyword, true);
+      container.innerHTML = html || '<div style="color:#94a3b8; text-align:center; padding:12px;">File atau folder tidak ditemukan.</div>';
+    }
+
+    function buildTreeHtml(node, keyword, isRoot = false) {
+      const folderMatches = keyword && node.name.toLowerCase().includes(keyword);
+
+      // Filter file di dalam folder ini
+      const matchedFiles = node.files.filter(f =>
+        !keyword || folderMatches || f.name.toLowerCase().includes(keyword)
+      );
+
+      // Proses subfolder secara rekursif
+      const subFoldersHtml = node.folders
+        .map(sub => buildTreeHtml(sub, keyword, false))
+        .filter(h => h !== '')
+        .join('');
+
+      // Jika sedang mencari dan tidak ada kecocokan di cabang ini, sembunyikan
+      if (keyword && !folderMatches && matchedFiles.length === 0 && !subFoldersHtml) {
+        return '';
+      }
+
+      const filesHtml = matchedFiles.map(f => `
+        <div class="file-item">
+          <div class="file-info">
+            <div class="file-name">📄 ${f.name}</div>
+            <div class="file-meta">${f.date} • ${f.size}</div>
+          </div>
+          <div class="file-actions">
+            <a class="btn-dl" href="${f.downloadUrl}" target="_blank" rel="noopener">Download</a>
+            <button class="btn-danger" onclick="deleteFile('${f.id}', '${f.name.replace(/'/g, "\\'")}')">Hapus</button>
+          </div>
+        </div>
+      `).join('');
+
+      const collapsedClass = (!isRoot && !keyword) ? 'collapsed' : '';
+      const arrow = (!isRoot && !keyword) ? '▸' : '▾';
+
+      return `
+        <div class="${isRoot ? '' : 'tree-folder'}">
+          <div class="folder-header" onclick="toggleFolder(this)">
+            <span class="arrow">${arrow}</span>
+            <span>📁 ${node.name}</span>
+            <span style="margin-left:auto; font-size:0.75rem; color:#94a3b8;">${node.files.length} file</span>
+          </div>
+          <div class="folder-content ${collapsedClass}">
+            ${subFoldersHtml}
+            ${filesHtml || (!subFoldersHtml ? '<div style="font-size:0.82rem; color:#64748b; padding:6px 10px;">(Folder kosong)</div>' : '')}
+          </div>
+        </div>
+      `;
+    }
+
+    function toggleFolder(headerEl) {
+      const content = headerEl.nextElementSibling;
+      const arrow = headerEl.querySelector('.arrow');
+      content.classList.toggle('collapsed');
+      arrow.textContent = content.classList.contains('collapsed') ? '▸' : '▾';
+    }
+
+    // Fungsi Upload File
+    function uploadFile() {
+      const input = document.getElementById('fileInput');
+      const status = document.getElementById('uploadStatus');
+      const btn = document.getElementById('btnUpload');
+      const folderId = document.getElementById('uploadFolderSelect').value;
+
+      if (!input.files.length) {
+        status.textContent = 'Pilih file terlebih dahulu!';
+        return;
+      }
+
+      const file = input.files[0];
+      btn.disabled = true;
+      status.textContent = 'Mengupload file...';
+
+      const reader = new FileReader();
+      reader.onload = async function() {
+        const base64 = reader.result.split(',')[1];
+        try {
+          const res = await fetch(SCRIPT_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({
+              action: 'upload',
+              password: currentPassword,
+              folderId: folderId,
+              fileName: file.name,
+              mimeType: file.type || 'application/octet-stream',
+              base64: base64
+            })
+          });
+          const result = await res.json();
+          if (result.status === 'success') {
+            status.textContent = '✅ ' + result.message;
+            input.value = '';
+            loadTree();
+          } else {
+            status.textContent = '❌ ' + result.message;
+          }
+        } catch (err) {
+          status.textContent = '❌ Gagal upload (jaringan / file terlalu besar).';
+        } finally {
+          btn.disabled = false;
+        }
+      };
+      reader.readAsDataURL(file);
+    }
+
+    // Fungsi Buat Folder Baru
+    async function createFolder() {
+      const nameInput = document.getElementById('newFolderName');
+      const status = document.getElementById('folderStatus');
+      const btn = document.getElementById('btnCreateFolder');
+      const parentId = document.getElementById('uploadFolderSelect').value;
+      const folderName = nameInput.value.trim();
+
+      if (!folderName) {
+        status.textContent = 'Nama folder tidak boleh kosong.';
+        return;
+      }
+
+      btn.disabled = true;
+      status.textContent = 'Membuat folder...';
+      try {
+        const res = await fetch(SCRIPT_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            action: 'createFolder',
+            password: currentPassword,
+            parentId: parentId,
+            folderName: folderName
+          })
+        });
+        const result = await res.json();
+        if (result.status === 'success') {
+          status.textContent = '✅ ' + result.message;
+          nameInput.value = '';
+          loadTree();
+        } else {
+          status.textContent = '❌ ' + result.message;
+        }
+      } catch (err) {
+        status.textContent = '❌ Gagal membuat folder.';
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    // Fungsi Hapus File
+    async function deleteFile(fileId, fileName) {
+      if (!confirm(`Yakin ingin menghapus file "${fileName}"?`)) return;
+
+      try {
+        const res = await fetch(SCRIPT_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            action: 'delete',
+            password: currentPassword,
+            fileId: fileId
+          })
+        });
+        const result = await res.json();
+        if (result.status === 'success') {
+          loadTree();
+        } else {
+          alert('Gagal menghapus: ' + result.message);
+        }
+      } catch (err) {
+        alert('Terjadi kesalahan jaringan saat menghapus file.');
+      }
+    }
+  </script>
+</body>
+</html>
