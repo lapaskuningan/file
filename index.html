@@ -26,6 +26,10 @@
     .status { margin-top: 8px; text-align: center; font-size: 0.88rem; color: #cbd5e1; }
     .hidden { display: none; }
 
+    /* Progress Bar */
+    .progress-wrap { width: 100%; background: #0f172a; border-radius: 999px; height: 10px; margin-top: 10px; overflow: hidden; border: 1px solid #334155; }
+    .progress-bar { height: 100%; width: 0%; background: linear-gradient(90deg, #0284c7, #10b981); transition: width 0.2s ease; }
+
     /* Styling Tree View (Berjenjang) */
     .tree-folder { margin-top: 8px; border-left: 2px solid #334155; padding-left: 12px; }
     .folder-header {
@@ -61,7 +65,6 @@
 
   <!-- 2. HALAMAN UTAMA (TERBUKA SETELAH LOGIN) -->
   <div id="appArea" class="hidden">
-    <!-- Baris Header & Logout -->
     <div class="row" style="justify-content: space-between; margin-bottom: 12px;">
       <button class="btn-secondary" onclick="loadTree()">🔄 Refresh</button>
       <button class="btn-secondary" onclick="logout()">🔒 Keluar</button>
@@ -69,10 +72,14 @@
 
     <!-- Panel Upload File -->
     <div class="card">
-      <strong style="display:block; margin-bottom:10px;">⬆️ Upload File</strong>
+      <strong style="display:block; margin-bottom:4px;">⬆️ Upload File (Maks. 500 MB)</strong>
+      <div style="font-size:0.78rem; color:#94a3b8; margin-bottom:10px;">Mendukung upload file besar per bagian dengan progress bar.</div>
       <select id="uploadFolderSelect"></select>
       <input type="file" id="fileInput">
       <button id="btnUpload" class="btn-full" onclick="uploadFile()">Upload ke Folder Terpilih</button>
+      <div id="progressWrap" class="progress-wrap hidden">
+        <div id="progressBar" class="progress-bar"></div>
+      </div>
       <div id="uploadStatus" class="status"></div>
     </div>
 
@@ -95,16 +102,18 @@
 
   <script>
     const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbyh0tRjSnK-h7iwt-tRNVbuNDfBA2kj2lJj-v40B7ppL6J81UAZ10ZgXx7UfqEuWZN23g/exec';
+    const MAX_FILE_SIZE_MB = 500;
+    const CHUNK_SIZE = 8 * 1024 * 1024; // Potong per 8 MB (kelipatan 256 KB)
+
     let currentPassword = sessionStorage.getItem('driveAppPwd') || '';
     let globalTree = null;
 
-    // Cek sesi login saat halaman dibuka
     if (currentPassword) {
       document.getElementById('pwdInput').value = currentPassword;
-      login(true);
+      login();
     }
 
-    async function login(isAuto = false) {
+    async function login() {
       const pwd = document.getElementById('pwdInput').value;
       const status = document.getElementById('loginStatus');
       if (!pwd) {
@@ -162,7 +171,6 @@
       }
     }
 
-    // Mengisi dropdown pilihan folder untuk upload & buat folder baru
     function populateFolderSelect(node, prefix = '') {
       const select = document.getElementById('uploadFolderSelect');
       if (prefix === '') select.innerHTML = '';
@@ -175,7 +183,6 @@
       node.folders.forEach(sub => populateFolderSelect(sub, (prefix ? prefix + ' / ' : '') + node.name));
     }
 
-    // Render tampilan berjenjang (Tree) + filter pencarian
     function renderFilteredTree() {
       const keyword = document.getElementById('searchInput').value.trim().toLowerCase();
       const container = document.getElementById('treeContainer');
@@ -188,18 +195,15 @@
     function buildTreeHtml(node, keyword, isRoot = false) {
       const folderMatches = keyword && node.name.toLowerCase().includes(keyword);
 
-      // Filter file di dalam folder ini
       const matchedFiles = node.files.filter(f =>
         !keyword || folderMatches || f.name.toLowerCase().includes(keyword)
       );
 
-      // Proses subfolder secara rekursif
       const subFoldersHtml = node.folders
         .map(sub => buildTreeHtml(sub, keyword, false))
         .filter(h => h !== '')
         .join('');
 
-      // Jika sedang mencari dan tidak ada kecocokan di cabang ini, sembunyikan
       if (keyword && !folderMatches && matchedFiles.length === 0 && !subFoldersHtml) {
         return '';
       }
@@ -242,11 +246,13 @@
       arrow.textContent = content.classList.contains('collapsed') ? '▸' : '▾';
     }
 
-    // Fungsi Upload File
-    function uploadFile() {
+    // FUNGSI UPLOAD RESUMABLE (Support hingga 500 MB)
+    async function uploadFile() {
       const input = document.getElementById('fileInput');
       const status = document.getElementById('uploadStatus');
       const btn = document.getElementById('btnUpload');
+      const progressWrap = document.getElementById('progressWrap');
+      const progressBar = document.getElementById('progressBar');
       const folderId = document.getElementById('uploadFolderSelect').value;
 
       if (!input.files.length) {
@@ -255,43 +261,71 @@
       }
 
       const file = input.files[0];
-      btn.disabled = true;
-      status.textContent = 'Mengupload file...';
+      if (file.size > MAX_FILE_SIZE_MB * 1024 * 1024) {
+        status.textContent = `❌ Ukuran file melebihi batas ${MAX_FILE_SIZE_MB} MB.`;
+        return;
+      }
 
-      const reader = new FileReader();
-      reader.onload = async function() {
-        const base64 = reader.result.split(',')[1];
-        try {
-          const res = await fetch(SCRIPT_URL, {
-            method: 'POST',
-            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-            body: JSON.stringify({
-              action: 'upload',
-              password: currentPassword,
-              folderId: folderId,
-              fileName: file.name,
-              mimeType: file.type || 'application/octet-stream',
-              base64: base64
-            })
-          });
-          const result = await res.json();
-          if (result.status === 'success') {
-            status.textContent = '✅ ' + result.message;
-            input.value = '';
-            loadTree();
-          } else {
-            status.textContent = '❌ ' + result.message;
-          }
-        } catch (err) {
-          status.textContent = '❌ Gagal upload (jaringan / file terlalu besar).';
-        } finally {
-          btn.disabled = false;
+      btn.disabled = true;
+      progressWrap.classList.remove('hidden');
+      progressBar.style.width = '0%';
+      status.textContent = 'Menyiapkan sesi upload ke Google Drive...';
+
+      try {
+        const initRes = await fetch(SCRIPT_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            action: 'getUploadUrl',
+            password: currentPassword,
+            folderId: folderId,
+            fileName: file.name,
+            mimeType: file.type || 'application/octet-stream',
+            fileSize: file.size
+          })
+        });
+
+        const initData = await initRes.json();
+        if (initData.status !== 'success') {
+          throw new Error(initData.message || 'Gagal membuat sesi upload.');
         }
-      };
-      reader.readAsDataURL(file);
+
+        const uploadUrl = initData.uploadUrl;
+        const totalSize = file.size;
+        let start = 0;
+
+        while (start < totalSize) {
+          const end = Math.min(start + CHUNK_SIZE, totalSize);
+          const chunk = file.slice(start, end);
+
+          const res = await fetch(uploadUrl, {
+            method: 'PUT',
+            headers: {
+              'Content-Range': `bytes ${start}-${end - 1}/${totalSize}`
+            },
+            body: chunk
+          });
+
+          if (res.status !== 308 && !res.ok) {
+            throw new Error(`Upload terhenti (HTTP ${res.status}).`);
+          }
+
+          start = end;
+          const percent = Math.round((start / totalSize) * 100);
+          progressBar.style.width = percent + '%';
+          status.textContent = `Mengupload... ${percent}% (${(start / 1048576).toFixed(1)} / ${(totalSize / 1048576).toFixed(1)} MB)`;
+        }
+
+        status.textContent = `✅ File "${file.name}" berhasil diupload!`;
+        input.value = '';
+        loadTree();
+      } catch (err) {
+        status.textContent = '❌ Gagal upload: ' + err.message;
+      } finally {
+        btn.disabled = false;
+      }
     }
 
-    // Fungsi Buat Folder Baru
     async function createFolder() {
       const nameInput = document.getElementById('newFolderName');
       const status = document.getElementById('folderStatus');
@@ -332,7 +366,6 @@
       }
     }
 
-    // Fungsi Hapus File
     async function deleteFile(fileId, fileName) {
       if (!confirm(`Yakin ingin menghapus file "${fileName}"?`)) return;
 
